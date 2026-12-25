@@ -8,6 +8,12 @@ Alles laeuft auf dem eigenen Geraet: signal-cli haengt sich als Zweitgeraet an
 ein bestehendes Signal-Konto, die Nachrichten sind Ende-zu-Ende verschluesselt,
 ein Cloud-Dienst ist nicht beteiligt.
 
+## Neu in 0.9.48
+
+- **Behoben – doppelte Einträge nach einem Update:** Seit 0.9.45 hängte jedes Update das Ereignisprotokoll und die Warteschlange ein zweites Mal an sich selbst an. Wartete beim Update eine Nachricht, zum Beispiel aus der Nachtruhe, wäre sie danach zweimal gesendet worden. Jetzt wird jeder Eintrag nur einmal zurückgespielt; doppelte Einträge aus früheren Updates verschwinden mit diesem Update.
+- **Behoben – unnötige Warnung beim Update:** Der Bot läuft während des Updates weiter, damit keine Nachricht verloren geht, und schreibt dabei seine eigenen Dateien. Das Installationsprotokoll meldete deshalb „ansage_flanke.json hat die neue Installation schon angelegt“. Der gesicherte Stand wird jetzt zurückgespielt, die Warnung entfällt.
+- Lässt sich das Protokoll oder die Warteschlange nicht zurückspielen, bleibt die Sicherung liegen, und das Installationsprotokoll nennt den Ort. Bisher wurde sie trotzdem gelöscht.
+
 ## Neu in 0.9.47
 
 - **Reiter „Schaubild“:** Er zeigt, ob der Bot empfängt und Befehle annimmt, die letzten 24 Stunden als Zeitleiste (Befehle mit Ergebnis, Abweisungen, Zeiten der Sperre) und je eingerichtetem Befehl, was er auslöst und wann er zuletzt lief. Rufnummern und Nachrichtentexte stehen nicht darin. Sperren und Freigeben lassen sich dort auslösen; ab Werk ist nur das Ansehen und Probieren an, gesendet wird erst mit dem Haken im Reiter. Der Verlauf kommt aus dem vorhandenen Ereignisprotokoll; ist es ausgeschaltet, bleibt er leer.

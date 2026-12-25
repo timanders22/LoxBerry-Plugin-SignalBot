@@ -60,6 +60,15 @@ if [ -z "$ARGV5" ] || [ ! -d "$ARGV5/config/plugins" ] || [ ! -d "$ARGV5/data/pl
 fi
 MARKE="$ARGV5/data/plugins/$ARGV3.upgrade_laeuft"
 mkdir -p "$ARGV5/data/plugins" 2>/dev/null
+# Lag hier schon eine Marke dieser Stunde, wurde ein Update nach dem Leeren des Datenordners abgebrochen: sein Bestand
+# ist dann die einzige Kopie. Dieselbe Frist wie im Baustein upgrade_daten.sh.
+BESTAND="$ARGV5/data/plugins/$ARGV3.bestand"
+SG_WIEDERHOLT=""
+SG_VORHER=$(head -c 12 "$MARKE" 2>/dev/null | tr -dc '0-9')
+if [ -n "$SG_VORHER" ] && [ -d "$BESTAND" ] && [ ! -L "$BESTAND" ]; then
+    SG_VORHER=$(( $(date +%s) - 10#$SG_VORHER ))
+    [ "$SG_VORHER" -ge 0 ] && [ "$SG_VORHER" -lt 3600 ] && SG_WIEDERHOLT=1
+fi
 date +%s > "$MARKE" 2>/dev/null
 if [ -s "$MARKE" ]; then
     echo "<OK> Der Wecker startet den Bot bis zum Ende der Installation nicht."
@@ -90,7 +99,7 @@ zs_schluss() {   # Fehlschlag gesammelt: Marke weg, Abbruch vor purge_installati
     [ -n "$ZS_FEHL" ] || return 0
     echo "<FAIL> Nicht gesichert:$ZS_FEHL - die Aktualisierung wird abgebrochen, damit der Purge die Originale nicht loescht."
     echo "<FAIL> Die bisherige Fassung bleibt installiert. Bitte Platz und Rechte unter config/plugins und data/plugins pruefen."
-    rm -f "$MARKE" 2>/dev/null
+    [ -n "$SG_WIEDERHOLT" ] || rm -f "$MARKE" 2>/dev/null
     exit 2
 }
 
@@ -120,13 +129,18 @@ fi
 #
 # Der Bestand liegt NEBEN dem Ordner. Ein alter Bestand wird vorher
 # weggeraeumt (Entscheidung 1: nie einen Bestand aus einem frueheren Vorgang
-# einspielen). postinstall.sh spielt ihn bei liegender Marke zurueck.
+# einspielen), ausser bei der Wiederholung eines abgebrochenen Updates (oben);
+# was im Datenordner liegt, ersetzt dann die gleichnamige Datei im Bestand.
+# postinstall.sh spielt ihn bei liegender Marke zurueck.
 DATEN="$ARGV5/data/plugins/$ARGV3"
-BESTAND="$ARGV5/data/plugins/$ARGV3.bestand"
-rm -rf "${BESTAND:?}" 2>/dev/null
-if mkdir -m 0700 "$BESTAND" 2>/dev/null; then
+if [ -n "$SG_WIEDERHOLT" ]; then
+    echo "<INFO> Ein frueheres Update wurde nicht zu Ende gefuehrt - seine Sicherung wird weiterverwendet."
+else
+    rm -rf "${BESTAND:?}" 2>/dev/null
+fi
+if [ -n "$SG_WIEDERHOLT" ] || mkdir -m 0700 "$BESTAND" 2>/dev/null; then
     SG_N=0
-    for SG_D in ereignisse.json ausgang.json letzter.json; do
+    for SG_D in ereignisse.json ausgang.json letzter.json ansage_flanke.json; do
         [ -f "$DATEN/$SG_D" ] || continue
         if zs_hinlegen "$DATEN/$SG_D" "$BESTAND/$SG_D"; then
             SG_N=$((SG_N + 1))
@@ -186,9 +200,9 @@ fi
 
 zs_schluss
 # befehle/ ueberlebt das Update bewusst nicht: die Befehlsbruecke legt den Ordner samt Optionsdatei beim
-# Start neu an (Regeln/06, Entscheidung des Hausherrn 15.11.2026). Alles andere im Datenordner traegt der
-# Baustein unten ueber das Update.
-UPGD_OHNE="befehle"
+# Start neu an (Regeln/06, Entscheidung des Hausherrn 15.11.2026). Die vier Dateien traegt der Bestand oben: der
+# alte Bot schreibt sie waehrend des Updates weiter. Alles andere traegt der Baustein unten ueber das Update.
+UPGD_OHNE="befehle ereignisse.json ausgang.json letzter.json ansage_flanke.json"
 # [upgrade_daten] Gemeinsamer Baustein (Werkzeuge/gemeinsam/upgrade_daten.sh): den ganzen Datenordner
 # [upgrade_daten] neben den Ordner sichern; misslingt das, bricht die Aktualisierung mit Rueckgabe 2 ab.
 if [ -f "$(dirname "$0")/upgrade_daten.sh" ] && . "$(dirname "$0")/upgrade_daten.sh"; then

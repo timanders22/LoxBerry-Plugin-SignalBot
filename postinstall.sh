@@ -154,33 +154,51 @@ fi
 # liegengebliebenen Bestand nach .alt gelegt.
 case "$ARGV3" in ''|*/*|*..*) BESTAND="" ;; esac
 if [ -n "$BESTAND" ] && [ -f "$MARKE" ] && [ -d "$BESTAND" ]; then
-    SG_N=$(/usr/bin/php -r '
-        $b = $argv[1]; $d = $argv[2]; $n = 0;
-        foreach (array("ereignisse.json" => 300, "ausgang.json" => 200) as $f => $max) {
-            if (!is_file("$b/$f")) { continue; }
-            $alt = json_decode((string) @file_get_contents("$b/$f"), true);
-            if (!is_array($alt)) { continue; }
-            $neu = is_file("$d/$f") ? json_decode((string) @file_get_contents("$d/$f"), true) : array();
-            if (!is_array($neu)) { $neu = array(); }
-            $js = json_encode(array_values(array_slice(array_merge($alt, $neu), -$max)));
+    if SG_N=$(/usr/bin/php -r '
+        $b = $argv[1]; $d = $argv[2]; $n = 0; $fehl = array();
+        $lies = function ($f) {
+            $x = is_file($f) ? json_decode((string) @file_get_contents($f), true) : null;
+            return is_array($x) ? $x : null;
+        };
+        foreach (array("ereignisse.json" => 300, "ausgang.json" => 200, "letzter.json" => 0, "ansage_flanke.json" => 0) as $f => $max) {
+            $alt = $lies("$b/$f");
+            if ($alt === null) { continue; }
+            $neu = $lies("$d/$f");
+            if ($max) {
+                // Doppelt ist dieselbe Kennung oder derselbe Eintrag in einem zweiten Block gleicher Zeit.
+                $x = array(); $gab = array(); $jetzt = array(); $ts = null;
+                foreach (array_reverse(array_merge($alt, $neu === null ? array() : $neu)) as $e) {
+                    $j = json_encode($e);
+                    $id = isset($e["id"]);
+                    $k = $id ? "id " . $e["id"] : $j;
+                    $t = isset($e["ts"]) ? $e["ts"] : 0;
+                    if ($t !== $ts) { $ts = $t; $jetzt = array(); }
+                    $jetzt[$k] = isset($jetzt[$k]) ? $jetzt[$k] + 1 : 1;
+                    if (isset($gab[$k]) && ($id || $jetzt[$k] <= $gab[$k])) { continue; }
+                    $gab[$k] = $jetzt[$k];
+                    $x[] = $j;
+                }
+                $js = "[" . implode(",", array_slice(array_reverse($x), -$max)) . "]";
+            } else {
+                if ($f === "letzter.json" && $neu !== null && (int) @$neu["ts"] >= (int) @$alt["ts"]) { $n++; continue; }
+                $js = (string) @file_get_contents("$b/$f");
+            }
             $t = "$d/$f." . getmypid() . ".tmp";
             $h = @fopen($t, "xb");
-            if ($h === false) { continue; }
-            @chmod($t, 0600);
+            if ($h === false) { $fehl[] = $f; continue; }
+            @chmod($t, $f === "letzter.json" ? 0644 : 0600);
             $w = fwrite($h, $js);
             fclose($h);
-            if ($w === strlen($js) && @rename($t, "$d/$f")) { $n++; } else { @unlink($t); }
+            if ($w === strlen($js) && @rename($t, "$d/$f")) { $n++; } else { @unlink($t); $fehl[] = $f; }
         }
-        if (is_file("$b/letzter.json")) {
-            $a = json_decode((string) @file_get_contents("$b/letzter.json"), true);
-            $j = is_file("$d/letzter.json") ? json_decode((string) @file_get_contents("$d/letzter.json"), true) : null;
-            if (is_array($a) && (!is_array($j) || (int) @$j["ts"] < (int) @$a["ts"])
-                && @copy("$b/letzter.json", "$d/letzter.json")) { @chmod("$d/letzter.json", 0644); $n++; }
-        }
-        echo $n;
-    ' "$BESTAND" "$ARGV5/data/plugins/$ARGV3" 2>/dev/null)
-    rm -rf "${BESTAND:?}"
-    echo "<OK> Ereignisprotokoll und Warteschlange aus dem Update zurueckgespielt (${SG_N:-0} Dateien)."
+        echo $fehl ? implode(" ", $fehl) : $n;
+        exit($fehl ? 1 : 0);
+    ' "$BESTAND" "$ARGV5/data/plugins/$ARGV3" 2>/dev/null); then
+        rm -rf "${BESTAND:?}"
+        echo "<OK> Ereignisprotokoll und Warteschlange aus dem Update zurueckgespielt (${SG_N:-0} Dateien)."
+    else
+        echo "<WARNING> Nicht zurueckgespielt: ${SG_N:-Ereignisprotokoll und Warteschlange} - die Sicherung bleibt liegen: $BESTAND"
+    fi
 fi
 
 # ---- Den Haus-Leser beenden (Vorschlag 3, seit 0.9.30) ----
