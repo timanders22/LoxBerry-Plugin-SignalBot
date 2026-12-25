@@ -18,6 +18,12 @@ case "$3" in
         fi ;;
 esac
 
+# plugininstall.pl ruft beim Entfernen jedes data/system/uninstall/<name>* auf; $2 ist der Name des entfernten Plugins.
+if [ -n "$2" ] && [ "$2" != "signalbot" ]; then
+    echo "<INFO> Deinstallation von '$2' - dieses Skript gehoert zu 'signalbot' und tut nichts."
+    exit 0
+fi
+
 ARGV3=$3
 ARGV5=$5
 
@@ -49,6 +55,10 @@ rm -f /etc/sudoers.d/loxberry-signalbot
 # der Botpfad unbrauchbar, und dann wuerde gar nichts mehr beendet - die
 # Erkennung ueber die Sperrdatei allein gibt es seit 0.9.23 nicht mehr.
 [ -n "$ARGV5" ] || ARGV5="$LBHOMEDIR"
+if [ ! -d "$ARGV5/config/plugins" ] || [ ! -d "$ARGV5/data/plugins" ] || [ ! -f "$ARGV5/config/system/general.json" ]; then
+    echo "<WARNING> Kein LoxBerry-Wurzelverzeichnis erkannt ('$ARGV5') - Dateien unter config/ und data/ bleiben stehen."
+    ARGV5=""
+fi
 [ -n "$ARGV3" ] || ARGV3="signalbot"
 
 # ---- Befehlsbruecke und Haus-Leser (seit 0.9.30; Bauart Ferien/ACTi uninstall) - ZUERST, vor dem Bot ----

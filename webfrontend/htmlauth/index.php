@@ -6,6 +6,11 @@
  * Loxone in webfrontend/html/index.php. Drei Aufgaben, drei Dateien.
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen(array('b_absender' => 1, 'b_aktiv' => 1, 'b_antwort' => 1, 'b_max' => 1, 'b_min' => 1, 'b_stufe' => 1,
+    'b_thema' => 1, 'b_wert' => 1, 'b_wert_art' => 1, 'b_wort' => 1, 'b_zweit' => 1, 'g_befehle' => 2, 'g_bis' => 1,
+    'g_name' => 1, 'g_nummer' => 1, 'g_weg' => 1, 'haus_bereiche' => 1, 'plugin_absender' => 1, 'tts_ziel_art' => 1,
+    'tts_ziel_ein' => 1, 'tts_ziel_laut' => 1, 'tts_ziel_loeschen' => 1, 'tts_ziel_sprache' => 1, 'tts_ziel_wo' => 1));
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 require_once __DIR__ . '/sg_lib.php';
 require_once __DIR__ . '/sg_test.php';
@@ -59,7 +64,7 @@ $p = sg_paths();
 /* Drei Stellen gehoeren immer zusammen: Reiterleiste, Bereich (sm-seite mit
    gleicher id) und diese Positivliste. Fehlt ein Name hier, springt die Seite
    nach jedem Absenden zurueck auf Einstellungen. */
-$sg_muster = '/^tab-(settings|befehle|mqtt|loxone|test|log)$/';
+$sg_muster = '/^tab-(settings|schaubild|befehle|mqtt|loxone|test|log)\z/';
 $sg_tab = preg_match($sg_muster, (string) (isset($_POST['activetab']) ? $_POST['activetab'] : ''))
     ? (string) $_POST['activetab'] : 'tab-settings';
 if (isset($_GET['form']) && preg_match($sg_muster, 'tab-' . $_GET['form'])) {
@@ -294,6 +299,19 @@ if ($sg_post && isset($_POST['sperre'])) {
     sg_log($sg_neu ? 'Bot in der Oberflaeche gesperrt.' : 'Bot in der Oberflaeche entsperrt.');
     sg_ereignis_merken('Oberflaeche', $sg_neu ? 'gesperrt' : 'entsperrt', '');
     sg_umleiten('tab-settings', array($sg_neu ? sg_t('EINST.M_GESPERRT') : sg_t('EINST.M_ENTSPERRT')), array());
+}
+
+/* ================= Schaubild ================= */
+$sg_schau = require __DIR__ . '/schaubild_linie.php';
+function sg_schaubild_felder()
+{
+    return sg_fmt() . '<input data-role="none" type="hidden" name="activetab" value="tab-schaubild"><input data-role="none" type="hidden" name="sg_schaubild" value="1">';
+}
+if (!$sg_post) {
+    schaubild_abruf($sg_schau, sg_schaubild_felder());
+} elseif (isset($_POST['sg_schaubild'])) {
+    list($sg_sok, $sg_ssatz) = schaubild_absenden($sg_schau, $_POST);
+    sg_umleiten('tab-schaubild', $sg_sok ? array(sg_e($sg_ssatz)) : array(), $sg_sok ? array() : array(sg_e($sg_ssatz)));
 }
 
 /* ================= Ereignisprotokoll leeren ================= */
@@ -629,7 +647,7 @@ if ($sg_post && isset($_POST['gaeste_speichern'])) {
     $sg_neu_g = array();
     $sg_ereig = array();
     $sg_jetzt = time();
-    $sg_plus = (isset($_POST['gast_plus']) && is_string($_POST['gast_plus']) && preg_match('/^[0-9]{1,2}$/', $_POST['gast_plus']))
+    $sg_plus = (isset($_POST['gast_plus']) && is_string($_POST['gast_plus']) && preg_match('/^[0-9]{1,2}\z/', $_POST['gast_plus']))
         ? (int) $_POST['gast_plus'] : -1;
     $sg_n = count($sg_alt['gaeste']);
     $sg_befehle_post = array();
@@ -777,7 +795,8 @@ if ($sg_post && sicherung_lade_eingang($_POST) !== '') {
     list($sg_ok, ) = sg_config_aendern(function ($alt) use ($sg_lb, &$sg_un) {
         $d = sg_lade_roh();
         if ($d === null) { return null; }
-        list($neu, $sg_un) = sicherung_lade_uebernehmen_stand($d, $alt, sicherung_lade_beanstandungen($sg_lb, $d, $alt));
+        $v = sg_lade_verwendet($alt);
+        list($neu, $sg_un) = sicherung_lade_uebernehmen_stand($d, $v, sicherung_lade_beanstandungen($sg_lb, $d, $v));
         return $sg_un ? $neu : null;
     }, false);
     if (!$sg_ok) {
@@ -905,6 +924,14 @@ if (class_exists('LBWeb', false)) {
 .sm-pre { background: #f4f4f4; border: 1px solid #ccc; padding: 10px; font-size: 0.85em;
     overflow: auto; margin: 8px 0; }
 .sm-knopfreihe { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0 4px; align-items: stretch; }
+.sm-knopfreihe form { margin: 0; display: flex; flex-wrap: wrap; gap: 10px; max-width: 100%; }
+.sm-knopfreihe form > label, .sm-knopfreihe form > input { align-self: center; }
+@media (max-width: 640px) {
+    .sm-wrap .sm-knopfreihe .sm-btn, .sm-wrap a.sm-btn, .sm-wrap button.sm-btn { min-width: 0; max-width: 100%; box-sizing: border-box; white-space: normal; flex-shrink: 1; }
+    .sm-wrap select[data-role], .sm-wrap textarea[data-role], .sm-wrap input[data-role] { max-width: 100%; box-sizing: border-box; }
+    .sm-wrap label { white-space: normal; }
+    .sm-wrap code, .sm-wrap .sm-mono { overflow-wrap: anywhere; }
+}
 /* LoxBerry bringt jQuery Mobile mit. Das formatiert JEDES <button> mit eigenem
    Hintergrund UND eigenen Hover-Regeln. Ohne !important steht weisse Schrift
    auf hellgrauem Grund - und beim Ueberfahren weiss auf weiss. */
@@ -1037,6 +1064,7 @@ if (class_exists('LBWeb', false)) {
  */
 $sg_reiter = array(
     'tab-settings' => sg_t('REITER.EINSTELLUNGEN'),
+    'tab-schaubild' => sg_t('SCHAUBILD.REITER'),
     'tab-befehle'  => sg_t('REITER.BEFEHLE'),
     'tab-mqtt'     => sg_t('REITER.MQTT'),
     'tab-loxone'   => sg_t('REITER.LOXONE'),
@@ -1060,6 +1088,7 @@ $sg_reiter = array(
 ?>
 <div class="sm-tabs">
 	<a class="sm-tab<?= $sg_tab === 'tab-settings' ? ' sm-active' : '' ?>" data-ziel="tab-settings" href="index.php?form=settings"><?= sg_e($sg_reiter['tab-settings']) ?></a>
+	<a class="sm-tab<?= $sg_tab === 'tab-schaubild' ? ' sm-active' : '' ?>" data-ziel="tab-schaubild" href="index.php?form=schaubild"><?= sg_e($sg_reiter['tab-schaubild']) ?></a>
 	<a class="sm-tab<?= $sg_tab === 'tab-befehle' ? ' sm-active' : '' ?>" data-ziel="tab-befehle" href="index.php?form=befehle"><?= sg_e($sg_reiter['tab-befehle']) ?></a>
 	<a class="sm-tab<?= $sg_tab === 'tab-mqtt' ? ' sm-active' : '' ?>" data-ziel="tab-mqtt" href="index.php?form=mqtt"><?= sg_e($sg_reiter['tab-mqtt']) ?></a>
 	<a class="sm-tab<?= $sg_tab === 'tab-loxone' ? ' sm-active' : '' ?>" data-ziel="tab-loxone" href="index.php?form=loxone"><?= sg_e($sg_reiter['tab-loxone']) ?></a>
@@ -1980,6 +2009,11 @@ $sg_sp_an = function ($w) { return sg_e(sg_t(!empty($w) ? 'LOX.SPLUGIN_AN' : 'LO
 </div>
 
 <!-- ================= Reiter: Test ================= -->
+<div class="sm-seite<?= $sg_tab === 'tab-schaubild' ? ' sm-active' : '' ?>" id="tab-schaubild">
+<h2><?= sg_e(sg_t('SCHAUBILD.REITER')) ?></h2>
+<?= schaubild_reiter_html($sg_schau, sg_schaubild_felder()) ?>
+</div>
+
 <div class="sm-seite<?= $sg_tab === 'tab-test' ? ' sm-active' : '' ?>" id="tab-test">
 <div class="sm-legende">
 <span><i class="sm-punkt sm-b-lesen"></i> <?= sg_t('LEGENDE.LESEN') ?></span>
@@ -1990,6 +2024,8 @@ $sg_sp_an = function ($w) { return sg_e(sg_t(!empty($w) ? 'LOX.SPLUGIN_AN' : 'LO
 <p class="sm-hilfe"><?= sg_t('TEST.SELBSTTEST_TEXT') ?></p>
 <?php
 $sg_pr = sg_pruefungen($sg_tab === 'tab-test');
+list($sg_sbok, $sg_sbsatz) = schaubild_pruefzeile($sg_schau);
+$sg_pr[] = sg_pruefzeile($sg_sbok ? 1 : 0, sg_t('SCHAUBILD.PRUEFUNG'), sg_e($sg_sbsatz));
 $sg_schlecht = 0;
 foreach ($sg_pr as $sg_z) { if ($sg_z[0] === 0) { $sg_schlecht++; } }
 ?>
@@ -2166,5 +2202,6 @@ if (class_exists('LBWeb', false) && method_exists('LBWeb', 'loglist_html')) {
 	zeige(<?= json_encode($sg_tab) ?>);
 })();
 </script>
+<script src="beschriftung.js?v=<?= (int) @filemtime(__DIR__ . '/beschriftung.js') ?>" defer></script>
 <?php
 if (class_exists('LBWeb', false)) { LBWeb::lbfooter(); }

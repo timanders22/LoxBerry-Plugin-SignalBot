@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/sprachausgabe.php';     // Stamm, fuer die Vorgaben der Sprachansagen schon beim ersten Lesen der Konfiguration
 require_once __DIR__ . '/sicherung.php';        // gemeinsames Sicherungsmodul (0.9.39), Abschrift der Stammfassung
+require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 0.9.44, Regeln/07)
 /**
  * Signal Bot fuer LoxBerry - gemeinsame Bibliothek
@@ -351,6 +352,7 @@ function sg_vorgaben()
         'meldung_haus_ein'       => 0,
         'haus_bereiche'          => array('strom', 'speicher', 'kalender', 'abfuhr', 'usv', 'abfahrt'),
         'gaeste'                 => array(),  // Vorschlag 4: befristete Absender
+        'schaubild'              => schaubild_vorgaben(),
     );
 }
 
@@ -993,12 +995,20 @@ function sg_lade_roh()
     return is_array($d) ? $d : null;
 }
 
+/** Der verwendete Stand mit dem Sprachblock, wie er im Betrieb gilt (ein ungueltiger als 'aus'). */
+function sg_lade_verwendet($cfg = null)
+{
+    if (!is_array($cfg)) { $cfg = sg_config(false); }
+    if (is_array($cfg) && array_key_exists('tts', $cfg)) { $cfg['tts'] = sg_tts($cfg); }
+    return $cfg;
+}
+
 /** Die Lade-Beanstandungen: rohe Dateiwerte gegen den verwendeten Stand ($cfg, sonst sg_config(false)). */
 function sg_lade_beanstandungen($cfg = null)
 {
     $d = sg_lade_roh();
     if ($d === null) { return array(); }
-    return sicherung_lade_beanstandungen(sg_sicherung_beschreibung(), $d, is_array($cfg) ? $cfg : sg_config(false));
+    return sicherung_lade_beanstandungen(sg_sicherung_beschreibung(), $d, sg_lade_verwendet($cfg));
 }
 
 /** Vor dem Schreiben: jedes beanstandete Feld, das $cfg nicht geaendert hat, bekommt seinen Dateiwert zurueck. */
@@ -1006,7 +1016,7 @@ function sg_lade_behalten(array $cfg)
 {
     $d = sg_lade_roh();
     if ($d === null) { return $cfg; }
-    $v = sg_config(false);
+    $v = sg_lade_verwendet();
     list($cfg, ) = sicherung_lade_behalten($cfg, $d, $v, sicherung_lade_beanstandungen(sg_sicherung_beschreibung(), $d, $v));
     return $cfg;
 }
@@ -3313,6 +3323,17 @@ function sg_ansage_vorgaben()
     return array('tts' => ansage_werk_block(), 'ansage_regeln' => ansage_regeln_vorgaben(), 'ansage_haken' => array('ausfall' => 1), 'ansage_token_herkunft' => array(), 'ansage_aus_datei' => 0);
 }
 
+/** Der Satz, warum ein Schluessel der Sprachansagen nicht gilt (nie ein Wert); ohne Kennung des Moduls der allgemeine Satz. */
+function sg_ansage_warum($k, $w)
+{
+    $g = '';
+    if ($k === 'tts' && is_array($w)) { ansage_wert_pruefen(ansage_sicherung_bereinigen($w), $g, sg_ansage_modi()); }
+    if ($k === 'ansage_regeln' && is_array($w)) { ansage_regeln_wert($w, $g); }
+    if ($g === '') { return sg_t('ANSAGEPLUGIN.M_FEHL'); }
+    $t = ansage_kennung_text($g, sg_ansage_k());
+    return strpos($t, $k . '.') === 0 ? $t : $k . ': ' . $t;
+}
+
 /** Wertpruefung fuer die Sprachansagen: null = nicht meine Schluessel, sonst tauglich ja/nein. */
 function sg_ansage_wert($k, $w)
 {
@@ -3761,6 +3782,7 @@ function sg_sicherung_beschreibung()
         ? array('ziele' => sicherung_liste(array('art', 'wo', 'laut', 'sprache', 'ein'))) : array();
     $haken = sg_ansage_vorgaben();
     $schluessel = array(
+        'schaubild' => schaubild_sicherung_knoten(array('t' => 'sg_t')),
         'befehle' => sicherung_liste(array_keys(sg_befehl_vorgabe())),
         'gaeste' => sicherung_liste(array('nummer', 'name', 'bis', 'befehle', 'angelegt'), 'nummer'),
         'tts' => sicherung_block($tts, $tts_knoten) + array('fehlt' => 'behalten', 'sichern' => 'ansage_sicherung_bereinigen'),
@@ -3784,7 +3806,7 @@ function sg_sicherung_beschreibung()
         'geheim' => array_merge(array('pin', 'pin_hash'), array_map(function ($n) { return 'tts.' . $n; }, ansage_geheim())),
         'pruefen' => function ($k, $w) {
             $aw = sg_ansage_wert($k, $w);
-            if ($aw !== null) { return $aw ? '' : sg_t('ANSAGEPLUGIN.M_FEHL') . ' (' . sg_e($k) . ')'; }
+            if ($aw !== null) { return $aw ? '' : sg_e(sg_ansage_warum((string) $k, $w)); }
             return '';     // alles uebrige im Zusammenhang ('quer')
         },
         'quer' => function ($neu) {
@@ -4382,8 +4404,8 @@ function sg_nachtruhe_ende(array $cfg)
 }
 
 /**
- * Eine Aktion aus Loxone ausfuehren - EINE Stelle fuer den Endpunkt ('http')
- * und die Befehlsbruecke ('mqtt'). Rueckgabe array(HTTP-Code, Zeile ohne
+ * Eine Aktion ausfuehren - EINE Stelle fuer den Endpunkt ('http'), die
+ * Befehlsbruecke ('mqtt') und das Schaubild ('web', nur sperren/entsperren). Rueckgabe array(HTTP-Code, Zeile ohne
  * Zeilenende); fuer den Endpunkt byte-gleich zu 0.9.29.
  * $par: sperren/entsperren -; zustand name, wert; senden text, dringend,
  * an (mqtt: +Nummer) bzw. an_roh und bild (http); plugin absender, roh.
@@ -4406,6 +4428,9 @@ function sg_befehl_ausfuehren($aktion, array $par, $quelle)
             if ($quelle === 'http') {
                 sg_log($neu ? 'Bot ueber den Endpunkt GESPERRT.' : 'Bot ueber den Endpunkt entsperrt.');
                 sg_ereignis_merken('Loxone', $neu ? 'gesperrt' : 'entsperrt', '');
+            } elseif ($quelle === 'web') {
+                sg_log($neu ? 'Bot im Reiter Schaubild GESPERRT.' : 'Bot im Reiter Schaubild entsperrt.');
+                sg_ereignis_merken('Oberflaeche', $neu ? 'gesperrt' : 'entsperrt', '');
             } else {
                 sg_log($neu ? 'Bot ueber MQTT (Befehlsbruecke) GESPERRT.' : 'Bot ueber MQTT (Befehlsbruecke) entsperrt.');
                 sg_ereignis_merken('Loxone (MQTT)', $neu ? 'gesperrt' : 'entsperrt', '');

@@ -29,6 +29,8 @@
  * ganze Absicherung des Bots ueber einen HTTP-Aufruf zu umgehen.
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen();
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 ini_set('display_errors', '0');
 header('Cache-Control: no-store');
@@ -190,4 +192,8 @@ if ($aktion === 'zustand') {
     $sg_par = array();
 }
 list($sg_code, $sg_zeile) = sg_befehl_ausfuehren($aktion, $sg_par, 'http');
+if ($aktion !== 'zustand') {
+    list($sg_bok, $sg_bgrund) = sg_befehl_bruecke(array($sg_code, $sg_zeile));
+    schaubild_band_merken('http', $aktion, '', $sg_bok, $sg_bgrund);
+}
 sg_ende($sg_code, $sg_zeile);
