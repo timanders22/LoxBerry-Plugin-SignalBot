@@ -12,6 +12,8 @@
 # [upgrade_daten] upgrade_daten.sh (neben diesem Skript) den ganzen Datenordner.
 UPGD_ORDNER="$3"; UPGD_WURZEL="$5"
 [ -f "$(dirname "$0")/upgrade_daten.sh" ] || { echo "<FAIL> Der Baustein upgrade_daten.sh fehlt neben $(basename "$0") - das Paket ist unvollstaendig, nichts angefasst."; exit 2; }
+# [upgrade_daten] Einstellungen und Dienstmerker festhalten; nach einem abgebrochenen Update zuerst dessen Stand herstellen.
+. "$(dirname "$0")/upgrade_daten.sh" && upgrade_daten_anfang "$UPGD_ORDNER" "$UPGD_WURZEL" "$(dirname "$0")"
 
 ARGV3=$3
 ARGV5=$5
@@ -60,15 +62,11 @@ if [ -z "$ARGV5" ] || [ ! -d "$ARGV5/config/plugins" ] || [ ! -d "$ARGV5/data/pl
 fi
 MARKE="$ARGV5/data/plugins/$ARGV3.upgrade_laeuft"
 mkdir -p "$ARGV5/data/plugins" 2>/dev/null
-# Lag hier schon eine Marke dieser Stunde, wurde ein Update nach dem Leeren des Datenordners abgebrochen: sein Bestand
-# ist dann die einzige Kopie. Dieselbe Frist wie im Baustein upgrade_daten.sh.
+# Liegen hier schon Marke und Bestand, wurde ein Update nach dem Leeren des Datenordners abgebrochen: sein Bestand
+# ist dann die einzige Kopie. postinstall.sh raeumt beide ab, gleich wie lange das her ist.
 BESTAND="$ARGV5/data/plugins/$ARGV3.bestand"
 SG_WIEDERHOLT=""
-SG_VORHER=$(head -c 12 "$MARKE" 2>/dev/null | tr -dc '0-9')
-if [ -n "$SG_VORHER" ] && [ -d "$BESTAND" ] && [ ! -L "$BESTAND" ]; then
-    SG_VORHER=$(( $(date +%s) - 10#$SG_VORHER ))
-    [ "$SG_VORHER" -ge 0 ] && [ "$SG_VORHER" -lt 3600 ] && SG_WIEDERHOLT=1
-fi
+[ -f "$MARKE" ] && [ -d "$BESTAND" ] && [ ! -L "$BESTAND" ] && SG_WIEDERHOLT=1
 date +%s > "$MARKE" 2>/dev/null
 if [ -s "$MARKE" ]; then
     echo "<OK> Der Wecker startet den Bot bis zum Ende der Installation nicht."
@@ -150,7 +148,7 @@ if [ -n "$SG_WIEDERHOLT" ] || mkdir -m 0700 "$BESTAND" 2>/dev/null; then
     done
     echo "<OK> Ereignisprotokoll und Warteschlange fuer das Update gesichert ($SG_N Dateien)."
 else
-    echo "<WARNING> Der Bestand $BESTAND liess sich nicht anlegen - Ereignisprotokoll und Warteschlange gehen beim Update verloren."
+    echo "<WARNING> Der Bestand $BESTAND liess sich nicht anlegen - Ereignisprotokoll und Warteschlange sind nicht gesichert."
     [ -d "$DATEN" ] && ZS_FEHL="$ZS_FEHL Bestand"
 fi
 

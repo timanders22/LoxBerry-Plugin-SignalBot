@@ -287,6 +287,12 @@ fi
 [ -f "$ARGV5/config/plugins/$ARGV3/signalbot.json" ] && chmod 0600 "$ARGV5/config/plugins/$ARGV3/signalbot.json"
 [ -f "$ARGV5/config/plugins/$ARGV3.backup.signalbot.json" ] && chmod 0600 "$ARGV5/config/plugins/$ARGV3.backup.signalbot.json"
 
+# Nur bei einer Aktualisierung: die Zweitschrift gehoert jetzt zu dieser Installation. sg_config_heilen() misst das am
+# Zeitstempel; ohne ihn gaelte sie bis zum naechsten Speichern als Rest einer frueheren.
+if [ -f "$MARKE" ] && cmp -s "$ARGV5/config/plugins/$ARGV3/signalbot.json" "$ARGV5/config/plugins/$ARGV3.backup.signalbot.json"; then
+    touch -c "$ARGV5/config/plugins/$ARGV3.backup.signalbot.json"
+fi
+
 # ---- Befehlsbruecke (seit 0.9.30, Entwurf 3.3) ----
 #
 # Startet nur, wenn "Befehle ueber MQTT annehmen" und MQTT an sind - ab Werk aus, bei
@@ -311,4 +317,7 @@ if [ -f "$MARKE" ]; then
 else
     echo "<OK> Fertig. Naechster Schritt: im Plugin den Reiter Einstellungen oeffnen, das Signal-Konto verknuepfen und die erlaubten Absender eintragen."
 fi
+# [upgrade_daten] Das Update ist so weit gekommen: den Stand fuer den Abbruchfall abraeumen.
+[ -f "$(dirname "$0")/upgrade_daten.sh" ] && . "$(dirname "$0")/upgrade_daten.sh" && upgrade_daten_fertig "$3" "$5"
+
 exit 0

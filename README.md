@@ -8,6 +8,14 @@ Alles laeuft auf dem eigenen Geraet: signal-cli haengt sich als Zweitgeraet an
 ein bestehendes Signal-Konto, die Nachrichten sind Ende-zu-Ende verschluesselt,
 ein Cloud-Dienst ist nicht beteiligt.
 
+## Neu in 0.9.49
+
+- **Healthcheck in allen Plugins gleich:** Der Healthcheck läuft jetzt über ein gemeinsames Modul. Die Meldungen gibt es in Deutsch und Englisch, ein Fehler nennt den Namen des Plugins, und bricht die Selbstprüfung ab, steht das da statt eines Fragezeichens. Neu geprüft werden das MQTT-Gateway und der Meldungs-Leser. Kommen seit mehr als 15 Minuten keine Nachrichten an, ist das ein Fehler, vorher eine Warnung. Ohne verknüpftes Konto steht dort „Noch nicht eingerichtet“.
+- Fehlt in der `general.json` die Angabe, ob das MQTT-Gateway von selbst startet (LoxBerry 3.0), gilt es jetzt wie bei LoxBerry selbst als eingeschaltet. Bisher meldete das Plugin dort zu Unrecht, das Gateway sei aus.
+- **Einstellungen gehen nicht mehr verloren:** Fehlt die Einstellungsdatei, ist sie leer oder beschädigt, holt das Plugin sie jetzt immer aus seiner Zweitschrift zurück. Bisher legte es bei einer fehlenden oder beschädigten Datei teils neue Vorgaben an oder tat nichts. Eine beschädigte Datei bleibt als `signalbot.json.kaputt` daneben liegen.
+- Wird eine abgebrochene Aktualisierung wiederholt, etwa nach einem Stromausfall, kommen Einstellungen und Daten auf den Stand davor zurück.
+- Springt die Uhr des LoxBerry während einer Aktualisierung zurück, ruht der Hintergrundlauf trotzdem bis zu ihrem Ende. Bisher konnte er mitten in der Aktualisierung anlaufen.
+
 ## Neu in 0.9.48
 
 - **Behoben – doppelte Einträge nach einem Update:** Seit 0.9.45 hängte jedes Update das Ereignisprotokoll und die Warteschlange ein zweites Mal an sich selbst an. Wartete beim Update eine Nachricht, zum Beispiel aus der Nachtruhe, wäre sie danach zweimal gesendet worden. Jetzt wird jeder Eintrag nur einmal zurückgespielt; doppelte Einträge aus früheren Updates verschwinden mit diesem Update.

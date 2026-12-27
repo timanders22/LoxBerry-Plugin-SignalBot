@@ -3,6 +3,7 @@ require_once __DIR__ . '/sprachausgabe.php';     // Stamm, fuer die Vorgaben der
 require_once __DIR__ . '/sicherung.php';        // gemeinsames Sicherungsmodul (0.9.39), Abschrift der Stammfassung
 require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 0.9.44, Regeln/07)
+require_once __DIR__ . '/gesund.php';
 /**
  * Signal Bot fuer LoxBerry - gemeinsame Bibliothek
  *
@@ -628,19 +629,26 @@ function sg_upgrade_marke()
     return is_file($p['marke']);
 }
 
+/** array(Rohtext, 'fehlt' | 'leer' | 'kaputt' | 'inhalt', Felder). Schreibt nichts. */
+function sg_config_lesen($datei)
+{
+    clearstatcache(true, $datei);
+    if ($datei === '' || !is_file($datei)) { return array('', 'fehlt', array()); }
+    $roh = (string) @file_get_contents($datei);
+    $kern = trim($roh, " \t\r\n");
+    $d = $kern === '' ? array() : json_decode($kern, true);
+    if (!is_array($d)) { return array($roh, 'kaputt', array()); }
+    return array($roh, $d ? 'inhalt' : 'leer', $d);
+}
+
 /**
  * Die Lage der Konfigurationsdatei, OHNE etwas zu schreiben (C4, U12):
  * 'ok' | 'fehlt' | 'leer' | 'kaputt' | 'token' (lesbar, aber kein gueltiges Token).
  */
 function sg_config_lage()
 {
-    $p = sg_paths();
-    clearstatcache(true, $p['config']);
-    if (!is_file($p['config'])) { return 'fehlt'; }
-    $roh = trim((string) @file_get_contents($p['config']));
-    if ($roh === '' || $roh === '{}') { return 'leer'; }
-    $d = json_decode($roh, true);
-    if (!is_array($d)) { return 'kaputt'; }
+    list(, $lage, $d) = sg_config_lesen(sg_paths()['config']);
+    if ($lage !== 'inhalt') { return $lage; }
     /* 0.9.44 (Entscheidung des Hausherrn 24.11.2026 "formwidriges Token gilt weiter", Lade-Beanstandungen Punkt 2/11): nur ein
      * FEHLENDES oder leeres Token sperrt den Endpunkt. Bis 0.9.43 auch eines, das nicht ^[A-Za-z0-9]{24,}$ entsprach - der
      * Endpunkt antwortete dann 503 NICHT_EINGERICHTET, selbst auf das richtige Token. Ein formwidriges nennt der Reiter Test
@@ -666,83 +674,81 @@ function sg_config_geheilt()
 }
 
 /**
- * Die Konfiguration lesen.
+ * Fehlt die Konfiguration, ist sie leer oder beschaedigt: die Zweitschrift einmal Byte fuer Byte zurueckholen.
  *
- * $anlegen = false (C4): nur lesen, NIE schreiben - weder heilen noch ein
- * Token wuerfeln. So ruft der unangemeldete Endpunkt. Bis 0.9.25 legte jeder
- * Abruf des Miniservers auf einem leeren LoxBerry Konfiguration und
- * Zweitschrift an und wuerfelte bei kaputtem Token ein neues (gemessen).
- *
- * Selbstheilung aus der Zweitschrift (I1, Entscheidung 1):
- *  - Datei FEHLT: nur, wenn die Upgrade-Marke liegt (Aktualisierung). Ohne
- *    Marke ist es eine Neuinstallation (oder die Datei wurde von Hand
- *    entfernt): eine liegengebliebene Zweitschrift wird nie eingespielt,
- *    sondern nach <name>.alt gelegt. Bis 0.9.25 holte eine Neuinstallation
- *    Token, PIN-Hash und Weissliste einer frueheren Installation zurueck
- *    (Installer-Pruefstand, Faelle A2/A2L).
- *  - Datei leer oder "{}": Laufzeitschaden an einer bestehenden Anlage; dann
- *    ist die Zweitschrift die laufende dieser Installation und wird gelesen.
- * Die Heilung schreibt mit 0600 (I2; bis 0.9.25 copy() mit den Rechten der
- * umask, gemessen 644). .alt wird nie gelesen.
+ * Fehlt die Datei ohne Upgrade-Marke, zaehlt nur eine Zweitschrift, die mindestens so jung ist wie diese Installation
+ * (Zeitstempel dieser Bibliothek); eine aeltere stammt aus einer frueheren und wird nach <name>.alt gelegt. .alt wird
+ * nie gelesen. Rueckgabe false: es darf nichts geschrieben werden.
  */
-function sg_config($anlegen = true)
+function sg_config_heilen()
 {
     $p = sg_paths();
-    clearstatcache(true, $p['config']);
-    $sg_vorhanden = is_file($p['config']);
-    $roh = $sg_vorhanden ? trim((string) @file_get_contents($p['config'])) : '';
-    $sg_beiseite_misslungen = false;
-    if ($anlegen && ($roh === '' || $roh === '{}')) {
-        $sg_quellen = array();
-        if ($sg_vorhanden || sg_upgrade_marke()) {
-            $sg_quellen = array($p['sicherung'], $p['sicherung_alt']);
-        } elseif ($p['sicherung'] !== '' && is_file($p['sicherung'])) {
-            $sg_alt = $p['sicherung'] . '.alt';
-            if (@rename($p['sicherung'], $sg_alt)) {
-                @chmod($sg_alt, 0600);
+    if (!sg_config_sperre(true)) { return false; }
+    list($roh, $lage) = sg_config_lesen($p['config']);
+    $quellen = array($p['sicherung'], $p['sicherung_alt']);
+    $gut = true;
+    if ($lage === 'inhalt') {
+        $quellen = array();
+    } elseif ($lage === 'fehlt' && !sg_upgrade_marke()) {
+        $quellen = array();
+        if ($p['sicherung'] !== '' && is_file($p['sicherung'])) {
+            if (sg_config_lesen($p['sicherung'])[1] === 'inhalt'
+                && (int) @filemtime($p['sicherung']) >= (int) @filemtime(__FILE__)) {
+                $quellen = array($p['sicherung']);
+            } elseif (@rename($p['sicherung'], $p['sicherung'] . '.alt')) {
+                @chmod($p['sicherung'] . '.alt', 0600);
                 sg_log('Keine Konfiguration und keine Upgrade-Marke: die liegengebliebene Zweitschrift '
-                     . 'wird NICHT eingespielt, sie liegt jetzt als ' . $sg_alt . ' (die Deinstallation raeumt sie ab).');
+                     . 'wird NICHT eingespielt, sie liegt jetzt als ' . $p['sicherung'] . '.alt (die Deinstallation raeumt sie ab).');
             } else {
-                $sg_beiseite_misslungen = true;
+                $gut = false;
                 sg_log_gebremst('zweitschrift_fest', 'Zweitschrift ' . $p['sicherung']
                     . ' liess sich nicht beiseitelegen - es wird nichts geschrieben.');
             }
         }
-        /* Nur eine BRAUCHBARE Sicherung zurueckholen (seit 0.9.12: eine leere
-         * am heutigen Ort darf eine gute am frueheren nicht verdecken). */
-        foreach ($sg_quellen as $sg_quelle) {
-            if ($sg_quelle === '' || !is_file($sg_quelle)) { continue; }
-            $sg_probe = trim((string) @file_get_contents($sg_quelle));
-            if ($sg_probe === '' || !is_array(json_decode($sg_probe, true))) { continue; }
-            @mkdir($p['configdir'], 0775, true);
-            if (!sg_write_atomic($p['config'], $sg_probe, 0600)) { continue; }
-            $roh = $sg_probe;
-            $sg_vorhanden = true;
-            @mkdir($p['tmp'], 0775, true);
-            @file_put_contents($p['tmp'] . '/geheilt', (string) time());
-            sg_log_gebremst('geheilt', 'Konfiguration aus der Zweitschrift ' . $sg_quelle . ' zurueckgeholt.', 600);
+    }
+    foreach ($quellen as $q) {
+        list($zweit, $zlage) = sg_config_lesen($q);
+        if ($zlage !== 'inhalt') { continue; }
+        if (($lage === 'kaputt' && !sg_write_atomic($p['config'] . '.kaputt', $roh, 0600))
+            || !sg_write_atomic($p['config'], $zweit, 0600)) {
+            $gut = false;
+            sg_log_gebremst('heilen', 'Konfiguration liess sich nicht aus der Zweitschrift ' . $q . ' zurueckholen - es wird nichts geschrieben.');
             break;
         }
+        @file_put_contents($p['tmp'] . '/geheilt', (string) time());
+        sg_log('Konfiguration (' . $lage . ') aus der Zweitschrift ' . $q . ' zurueckgeholt.'
+            . ($lage === 'kaputt' ? ' Die beschaedigte Datei liegt als ' . $p['config'] . '.kaputt daneben.' : ''));
+        break;
     }
-    $cfg = $roh !== '' ? json_decode($roh, true) : array();
-    /* Konnte die Datei NICHT gelesen werden, obwohl sie da ist, wird unten
-     * nichts geschrieben (seit 0.9.12; eine leere Datei zaehlt dazu). Sonst
-     * wuerden aus einem misslungenen Lesen Vorgaben mit neuem Token, und die
-     * Vorgaben ueberschrieben Konfiguration UND Zweitschrift. */
-    if ($roh === '' && $sg_vorhanden) {
-        if ($anlegen) {
+    sg_config_sperre(false);
+    return $gut;
+}
+
+/**
+ * Die Konfiguration lesen. $anlegen = false (C4): nur lesen, NIE schreiben - weder heilen noch ein Token wuerfeln.
+ * So ruft der unangemeldete Endpunkt.
+ */
+function sg_config($anlegen = true)
+{
+    $p = sg_paths();
+    list($roh, $sg_lage, $cfg) = sg_config_lesen($p['config']);
+    $lesbar = true;
+    if ($anlegen && $sg_lage !== 'inhalt') {
+        $lesbar = sg_config_heilen();
+        list($roh, $sg_lage, $cfg) = sg_config_lesen($p['config']);
+    }
+    /* Konnte die Datei NICHT gelesen werden, obwohl sie da ist, wird unten nichts geschrieben: die Vorgaben mit neuem
+     * Token ueberschrieben sonst Konfiguration UND Zweitschrift. */
+    if ($sg_lage === 'kaputt' || ($sg_lage === 'leer' && trim($roh) === '')) {
+        $lesbar = false;
+        if ($anlegen && $sg_lage === 'leer') {
             sg_log_gebremst('config_leer',
                 'Konfiguration ist leer und es gibt keine brauchbare Sicherung - '
                 . 'es wird nichts geschrieben. Weissliste, PIN und Token bleiben unangetastet, '
                 . 'bis die Datei wieder Inhalt hat.');
+        } elseif ($anlegen) {
+            sg_log_gebremst('config_unlesbar', 'Konfiguration nicht lesbar - es wird nichts geschrieben.');
         }
-        $lesbar = false;
-    } else {
-        $lesbar = is_array($cfg) && !$sg_beiseite_misslungen;
-    }
-    if (!is_array($cfg)) {
-        if ($anlegen && $roh !== '') { sg_log_gebremst('config_unlesbar', 'Konfiguration nicht lesbar - es wird nichts geschrieben.'); }
-        $cfg = array();
     }
     /* 0.9.44 (Lade-Beanstandungen, Regeln/05): ein vorhandenes Aktionstoken wird nie ersetzt - auch ein formwidriges
      * nicht (es wird gemeldet, sg_lade_beanstandungen()); ein neues entsteht nur, wenn der Schluessel fehlt. Bis 0.9.44
@@ -1774,14 +1780,12 @@ function sg_mqtt_zustand()
          *
          * Nachgemessen am 16.08.2026 gegen eine general.json mit den
          * Vorgabewerten: 'Autostart' -> 0, 'Gatewayautostart' -> 1.
-         *
-         * Die alten Namen bleiben als Rueckfallebene stehen, kosten nichts
-         * und tragen eine Anlage, die von Hand etwas anderes eingetragen hat.
-         * Der erste vorhandene Schluessel gewinnt, deshalb das break.
          */
-        foreach (array('Gatewayautostart', 'gatewayautostart', 'Autostart', 'autostart') as $ak) {
-            if (isset($gen[$k][$ak])) { $out['autostart'] = (int) $gen[$k][$ak] ? 1 : 0; break; }
+        $sg_as = null;
+        foreach (array('Gatewayautostart', 'gatewayautostart') as $ak) {
+            if (isset($gen[$k][$ak])) { $sg_as = $gen[$k][$ak]; break; }
         }
+        $out['autostart'] = gesund_autostart($sg_as) ? 1 : 0;
     }
     return $out;
 }
@@ -4087,7 +4091,7 @@ function sg_dienst_bekannt()
  * Die Zahlen des Bots - EINE Quelle fuer die Statuszeile des Endpunkts
  * (byte-gleich zu 0.9.29) und die Themen ueber das MQTT-Gateway V2.
  * $mit_netz: true = auch signal-cli fragen (/api/v1/check) und systemd
- * (Endpunkt, Takt des Bots); false = nur Dateien (healthcheck, Oberflaeche).
+ * (Endpunkt, Takt des Bots); false = nur Dateien (Oberflaeche).
  */
 function sg_status_werte(array $cfg, $mit_netz)
 {
@@ -4211,11 +4215,21 @@ function sg_mqtt_namenstabelle(array $cfg)
     return $aus;
 }
 
+/** Die Hakenliste fuer Gateway V2 in der Form von gesund_haken_abgleich(). */
+function sg_v2_haken_soll(array $cfg)
+{
+    $soll = array();
+    foreach (sg_mqtt_namenstabelle($cfg) as $r) {
+        if ($r['haken']) { $soll[] = array('thema' => $r['voll'], 'name' => $r['name'], 'noncached' => (bool) $r['nc']); }
+    }
+    return $soll;
+}
+
 /**
- * Stehen unter Gateway V2 die Haken? (Reiter Test, healthcheck; N1) Gelesen
+ * Stehen unter Gateway V2 die Haken? (Reiter Test; N1) Gelesen
  * wird nur config/system/subscriptions.json (Subscriptions[].Id je Thema,
  * Noncached; Form wie aWATTar spot_mqtt_v2_haken_lage()). Rueckgabe
- * array(1|0|2, Klartext, gesetzt, soll, fehlende Status-Haken): 1 alle
+ * array(1|0|2, Klartext, gesetzt, soll): 1 alle
  * Haken der Hakenliste gesetzt und Noncached wie markiert, 0 es fehlt etwas,
  * 2 nicht feststellbar (Gateway V1, Fassung oder Datei nicht lesbar).
  */
@@ -4223,53 +4237,24 @@ function sg_mqtt_v2_haken_lage(array $cfg)
 {
     $m = sg_mqtt_zustand();
     $f = isset($m['fassung']) ? (int) $m['fassung'] : 0;
-    if ($f <= 0) { return array(2, sg_t('TEST.A_V2_UNKLAR'), 0, 0, array()); }
-    if ($f < 2) { return array(2, sg_t('TEST.A_V2_V1'), 0, 0, array()); }
-    $p = sg_paths();
-    $d = @json_decode((string) @file_get_contents($p['home'] . '/config/system/subscriptions.json'), true);
-    if (!is_array($d)) { return array(2, sg_t('TEST.A_V2_UNKLAR'), 0, 0, array()); }
-    $liste = array();
-    foreach (array('Subscriptions', 'subscriptions') as $s) {
-        if (isset($d[$s]) && is_array($d[$s])) { $liste = $d[$s]; break; }
-    }
-    $abo = array();
-    foreach ($liste as $e) {
-        if (!is_array($e)) { continue; }
-        $id = '';
-        foreach (array('Id', 'id', 'Topic', 'topic') as $k) {
-            if (isset($e[$k]) && is_string($e[$k])) { $id = $e[$k]; break; }
-        }
-        if ($id === '') { continue; }
-        $nc = false;
-        foreach (array('Noncached', 'noncached') as $k) {
-            if (isset($e[$k])) {
-                $nc = ($e[$k] === true || in_array(strtolower(trim((string) $e[$k])), array('1', 'true', 'yes', 'on'), true));
-            }
-        }
-        $abo[$id] = $nc;
-    }
-    $soll = 0; $da = 0; $fehlt = array(); $ohne_nc = array(); $status_fehlt = array();
-    foreach (sg_mqtt_namenstabelle($cfg) as $r) {
-        if (!$r['haken']) { continue; }
+    if ($f <= 0) { return array(2, sg_t('TEST.A_V2_UNKLAR'), 0, 0); }
+    if ($f < 2) { return array(2, sg_t('TEST.A_V2_V1'), 0, 0); }
+    $abo = gesund_abos(gesund_json(sg_paths()['home'] . '/config/system/subscriptions.json'));
+    if ($abo === null) { return array(2, sg_t('TEST.A_V2_UNKLAR'), 0, 0); }
+    $soll = 0; $da = 0; $fehlt = array(); $ohne_nc = array();
+    foreach (sg_v2_haken_soll($cfg) as $r) {
         $soll++;
-        if (!array_key_exists($r['voll'], $abo)) {
-            $fehlt[] = $r['voll'];
-            if ($r['art'] === 'status') { $status_fehlt[] = $r['voll']; }
-            continue;
-        }
+        if (!array_key_exists($r['thema'], $abo)) { $fehlt[] = $r['thema']; continue; }
         $da++;
-        if ($r['nc'] && !$abo[$r['voll']]) {
-            $ohne_nc[] = $r['voll'];
-            if ($r['art'] === 'status') { $status_fehlt[] = $r['voll'] . ' (Noncached)'; }
-        }
+        if ($r['noncached'] && !$abo[$r['thema']]) { $ohne_nc[] = $r['thema']; }
     }
     if (!$fehlt && !$ohne_nc) {
-        return array(1, sprintf(sg_t('TEST.A_V2_OK'), $da, $soll), $da, $soll, array());
+        return array(1, sprintf(sg_t('TEST.A_V2_OK'), $da, $soll), $da, $soll);
     }
     $txt = sprintf(sg_t('TEST.A_V2_FEHLT'), $da, $soll);
     if ($fehlt) { $txt .= ' ' . sprintf(sg_t('TEST.A_V2_FEHLEN'), sg_e(implode(', ', array_slice($fehlt, 0, 6))) . (count($fehlt) > 6 ? ' …' : '')); }
     if ($ohne_nc) { $txt .= ' ' . sprintf(sg_t('TEST.A_V2_NONCACHED'), sg_e(implode(', ', $ohne_nc))); }
-    return array(0, $txt, $da, $soll, $status_fehlt);
+    return array(0, $txt, $da, $soll);
 }
 
 /**
@@ -4798,7 +4783,7 @@ function sg_bruecke_meldungen(array $r)
 }
 
 /**
- * Lage der Befehlsbruecke fuer Reiter Test und healthcheck (Bauart
+ * Lage der Befehlsbruecke fuer den Reiter Test (Bauart
  * cam_bruecke_lage()): Dienst laeuft (argumentweise), zustand.json juenger als
  * 180 s, Abo steht. Rueckgabe array(true|false|null, Text) - null heisst "aus".
  */
@@ -5315,33 +5300,33 @@ function sg_haus_laeuft()
 }
 
 /**
- * Lage des Haus-Lesers fuer Reiter Test und healthcheck: array(1|0|-1|null, Text).
+ * Lage des Haus-Lesers fuer Reiter Test und Healthcheck: array(1|0|-1|null, Text, Woerter ohne frische Werte).
  * null = aus; 1 = verbunden, alle Bereiche frisch; -1 = verbunden, ein Bereich
  * schweigt (Hinweis); 0 = Begleitprozess steht.
  */
 function sg_haus_lage(array $cfg)
 {
     $w = sg_haus_woerter($cfg);
-    if (!$w) { return array(null, sg_t('HAUS.L_AUS')); }
-    if (!sg_haus_laeuft()) { return array(0, sg_t('HAUS.L_STEHT')); }
+    if (!$w) { return array(null, sg_t('HAUS.L_AUS'), array()); }
+    if (!sg_haus_laeuft()) { return array(0, sg_t('HAUS.L_STEHT'), array()); }
     $h = sg_haus_lesen();
     $jetzt = time();
     $alle = sg_haus_bereiche_alle();
     $teile = array();
-    $still = 0;
+    $still = array();
     foreach ($w as $x) {
         $b = $alle[$x][0];
         $live = isset($h['live'][$b]) ? (int) $h['live'][$b] : 0;
         if ($live > 0 && $jetzt - $live <= SG_HAUS_FRIST) {
             $teile[] = sprintf(sg_t('HAUS.L_FRISCH'), $x, $jetzt - $live);
         } else {
-            $still++;
+            $still[] = $x;
             $teile[] = $live > 0 ? sprintf(sg_t('HAUS.L_SCHWEIGT'), $x, (int) round(($jetzt - $live) / 60)) : sprintf(sg_t('HAUS.L_NIE'), $x);
         }
     }
     $seit = isset($h['verbunden']) ? (int) $h['verbunden'] : 0;
     $txt = sprintf(sg_t('HAUS.L_VERBUNDEN'), $seit > 0 ? date('d.m. H:i', $seit) : '-') . ' ' . implode(', ', $teile);
-    return array($still ? -1 : 1, $txt);
+    return array($still ? -1 : 1, $txt, $still);
 }
 
 /**
@@ -5498,56 +5483,41 @@ function sg_haus_lauf($ende = 0)
     }
 }
 
-/* ==================================================================
- * Seit 0.9.30 (Gruppe 32) - bin/healthcheck (Vorschlag 5, E-E9)
- * ================================================================== */
-
-/**
- * Der Zustand fuer den LoxBerry-Healthcheck aus billigen Groessen: Bot-Sperre,
- * Alter des Lebenszeichens, Konfiguration, Konto, Kill-Schalter, offene
- * dringende Meldungen, Befehlsbruecke (nur mit Haken), Haus-Leser (nur mit
- * Haken), V2-Haken (nur lesen). KEIN Abruf bei signal-cli, kein Broker, nichts
- * angelegt (sg_config(false); sg_pruefungen() wird nicht gerufen - der Reiter
- * Test liest index.php mit und macht Netzproben). Stufen nach LoxBerry:
- * 3 Fehler, 4 Warnung, 6 Hinweis, 5 in Ordnung. Rueckgabe array(Stufe, Text).
- */
-function sg_gesundheit()
+/** Die Fakten fuer den Healthcheck (gesund.php), nur aus Dateien und Sperren; legt nichts an. */
+function sg_gesund_lage()
 {
+    $p = sg_paths();
     $lage = sg_config_lage();
-    if ($lage !== 'ok') {
-        return array(3, sprintf(sg_t('HEALTH.CONFIG'), sg_t('TEST.A_CONFIG_' . strtoupper($lage))));
-    }
     $cfg = sg_config(false);
-    if (!sg_bot_laeuft()) { return array(3, sg_t('HEALTH.BOT_TOT')); }
-    $warn = array();
-    $hinweis = array();
+    $konto = (string) $cfg['konto'] !== '';
     $alter = sg_herz_alter();
-    if ($alter < 0 || $alter > SG_HERZ_GRENZE) {
-        $warn[] = $alter < 0 ? sg_t('HEALTH.HERZ_NIE') : sprintf(sg_t('HEALTH.HERZ_ALT'), $alter);
+    $b = array();
+    if (!$konto) {
+        $b[] = gesund_b_einrichten(sg_t('GESUND.KEIN_KONTO'));
+    } else {
+        /* Ein frisches Lebenszeichen ohne laufenden Bot heisst: er startet gerade neu. */
+        $steht = $alter > SG_HERZ_GRENZE || $alter < 0 ? gesund_b_dienst(true, sg_bot_laeuft()) : null;
+        $b[] = $steht !== null ? $steht
+            : gesund_b_alter('LEBEN', $alter, 900, SG_HERZ_GRENZE, gesund_dateialter($p['tmp'] . '/bot.lock'));
+        $start = gesund_laufzeit();
+        if ($start < 0 || $start >= GESUND_HOCHFAHREN) {
+            $b[] = !empty($cfg['meldung_haus_ein']) && !sg_meldung_laeuft() ? array(4, sg_t('GESUND.MELDUNG_STEHT')) : null;
+            list($haus, , $still) = sg_haus_lage($cfg);
+            if ($haus === 0) { $b[] = array(6, sg_t('GESUND.HAUS_STEHT')); }
+            elseif ($still) { $b[] = array(6, sprintf(sg_t('GESUND.HAUS_STILL'), gesund_aufzaehlung($still))); }
+        }
+        $offen = 0;
+        foreach (gesund_json($p['datadir'] . '/ausgang.json') ?: array() as $e) {
+            if (!empty($e['dringend']) && isset($e['ts']) && time() - (int) $e['ts'] > 900) { $offen++; }
+        }
+        $b[] = $offen ? array(4, sprintf(sg_t('GESUND.DRINGEND'), $offen)) : null;
+        $b[] = $lage === 'token' && !empty($cfg['endpunkt_ein']) ? array(4, sg_t('GESUND.TOKEN')) : null;
+        $b[] = !$cfg['erlaubt'] && (string) $cfg['gruppe'] === '' ? gesund_b_fehlt(array(sg_t('EINST.L_ERLAUBT'))) : null;
+        $b[] = !empty($cfg['gesperrt']) ? array(6, sg_t('GESUND.GESPERRT')) : null;
     }
-    if ((string) $cfg['konto'] === '') { $warn[] = sg_t('HEALTH.KEIN_KONTO'); }
-    if (!empty($cfg['befehle_mqtt_ein']) && !empty($cfg['mqtt_ein'])) {
-        list($bl, $bt) = sg_bruecke_lage();
-        if ($bl === false) { $warn[] = sprintf(sg_t('HEALTH.BRUECKE'), strip_tags($bt)); }
-    }
-    $alt_dringend = 0;
-    foreach (sg_warteschlange() as $e) {
-        if (!empty($e['dringend']) && isset($e['ts']) && time() - (int) $e['ts'] > 900) { $alt_dringend++; }
-    }
-    if ($alt_dringend) { $warn[] = sprintf(sg_t('HEALTH.DRINGEND'), $alt_dringend); }
-    if (!empty($cfg['gesperrt'])) { $hinweis[] = sg_t('HEALTH.GESPERRT'); }
-    if (!empty($cfg['mqtt_ein'])) {
-        $v2 = sg_mqtt_v2_haken_lage($cfg);
-        if ($v2[0] === 0 && $v2[4]) { $hinweis[] = sprintf(sg_t('HEALTH.V2_HAKEN'), implode(', ', $v2[4])); }
-    }
-    list($hl, $ht) = sg_haus_lage($cfg);
-    if ($hl === 0 || $hl === -1) { $hinweis[] = sprintf(sg_t('HEALTH.HAUS'), strip_tags($ht)); }
-    if ($warn) { return array(4, implode(' ', $warn) . ($hinweis ? ' ' . implode(' ', $hinweis) : '')); }
-    if ($hinweis) { return array(6, implode(' ', $hinweis)); }
-    $l = sg_letzter_befehl();
-    return array(5, sprintf(sg_t('HEALTH.OK'), count($cfg['erlaubt']),
-        count(array_filter($cfg['befehle'], function ($b) { return !empty($b['aktiv']) && $b['wort'] !== ''; })),
-        $l < 0 ? sg_t('HEALTH.NOCH_KEINE') : sprintf(sg_t('HEALTH.VOR_MIN'), intdiv($l, 60))));
+    $mqtt = !empty($cfg['mqtt_ein']);
+    return array('bereit' => $konto, 'befunde' => $b, 'gut' => gesund_gut('LEBEN', $alter, ''),
+        'mqtt' => $mqtt ? 'udp' : '', 'haken' => $mqtt ? sg_v2_haken_soll($cfg) : null);
 }
 
 /* ==================================================================
