@@ -275,6 +275,8 @@ Environment=LD_LIBRARY_PATH=$NATIVDIR
 ExecStart=/usr/local/bin/signal-cli --config /var/lib/signal-cli daemon --http=127.0.0.1:8095
 Restart=always
 RestartSec=10
+# Die Java-Laufzeit endet auf SIGTERM mit 143; ohne die Zeile gilt ein angehaltener Dienst als abgestuerzt.
+SuccessExitStatus=143
 # Der Dienst braucht nichts vom uebrigen System.
 NoNewPrivileges=true
 PrivateTmp=true

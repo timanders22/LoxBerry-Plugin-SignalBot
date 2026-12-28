@@ -347,6 +347,7 @@ function sg_lauschen($ende)
     fclose($fp);
     $nutzbar = !empty($GLOBALS['sg_strom_nutzbar']) || (time() - $beginn >= 10);
     $GLOBALS['sg_strom_nutzbar'] = false;
+    if ($nutzbar && sg_dienst_eigen()) { sg_dienst_merker('lief'); }
     if (!$nutzbar) {
         sg_log_gebremst('strom_sofort_zu', 'Ereignisstrom schliesst sofort nach dem Kopf (kein Konto, signal-cli startet, '
             . 'Proxy?) - gilt als Fehlschlag.', 600);
@@ -358,18 +359,22 @@ $fehler_folge = 0;
 while (true) {
     if ($ende && time() > $ende) { break; }
     if (!sg_lauschen($ende)) {
-        $fehler_folge++;
-        sg_ansage_flanke('ausfall', true, '', 1800);     // nach 30 Minuten, nur der Ausfall; nie eine Nachricht
+        /* Angehalten zaehlt nicht als Fehlversuch: Nach dem Start hat signal-cli wieder alle Anlaeufe. */
+        $sg_halt = sg_dienst_angehalten();
+        $fehler_folge = $sg_halt ? 0 : $fehler_folge + 1;
+        if ($sg_halt) { sg_log_gebremst('dienst_halt', 'signal-cli ist angehalten - die Selbstheilung ruht bis zum naechsten Start.', 21600); }
+        sg_ansage_flanke('ausfall', (string) sg_config()['konto'] !== '' && !$sg_halt ? true : null, '', 1800);     // nach 30 Minuten, nur der Ausfall; nie eine Nachricht
         // Mit wachsendem Abstand erneut versuchen, statt dagegen anzurennen.
         // Beim ersten Mal laut, danach nur noch alle zehn Versuche - sonst
         // laeuft das Protokoll voll, waehrend signal-cli startet.
-        if ($fehler_folge === 1 || $fehler_folge % 10 === 0) {
+        if (!$sg_halt && ($fehler_folge === 1 || $fehler_folge % 10 === 0)) {
             sg_log('Ereignisstrom nicht erreichbar (Versuch ' . $fehler_folge . '). Laeuft signal-cli?');
         }
         /* Selbstheilung.
          *
          * Nach fuenf vergeblichen Anlaeufen wird der signal-cli-Dienst einmal
-         * neu gestartet - die sudo-Regel dafuer legt postroot.sh ohnehin an.
+         * neu gestartet - die sudo-Regel dafuer legt postroot.sh ohnehin an -,
+         * ausser er ist angehalten oder signal-cli laeuft an anderer Adresse.
          * Danach hoechstens noch einmal je halber Stunde, damit daraus keine
          * Startschleife wird. Ohne das klopft der Bot stundenlang an eine
          * Tuer, hinter der niemand mehr ist, und niemand merkt es. */
@@ -381,7 +386,7 @@ while (true) {
              * stuerzte wieder ab (gemessen am 17.09.2026). */
             sg_log_gebremst('nativ_fehlt', 'Selbstheilung ausgesetzt: libsignal_jni.so fehlt in '
                 . sg_nativ_ordner() . ' - Reiter Test, Knopf "Bibliothek libsignal holen".', 21600);
-        } elseif ($fehler_folge === 5 || ($fehler_folge > 5 && $fehler_folge % 180 === 0)) {
+        } elseif (($fehler_folge === 5 || ($fehler_folge > 5 && $fehler_folge % 180 === 0)) && sg_dienst_eigen()) {
             $sg_marke = sg_tmpdir() . '/dienst_neustart';
             $sg_letzt = is_file($sg_marke) ? (int) @file_get_contents($sg_marke) : 0;
             if (time() - $sg_letzt > 1800) {
@@ -391,7 +396,7 @@ while (true) {
                 sg_log('Selbstheilung: ' . ($sg_ok ? 'Neustart angestossen.' : 'Neustart misslungen: ' . $sg_txt));
             }
         }
-        $pause = min(60, 5 * $fehler_folge);
+        $pause = $sg_halt ? 20 : min(60, 5 * $fehler_folge);
         for ($i = 0; $i < $pause; $i++) {
             if ($ende && time() > $ende) { break 2; }
             sleep(1);

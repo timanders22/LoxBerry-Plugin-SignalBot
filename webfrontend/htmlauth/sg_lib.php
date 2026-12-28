@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/sprachausgabe.php';     // Stamm, fuer die Vorgaben der Sprachansagen schon beim ersten Lesen der Konfiguration
+require_once __DIR__ . '/meldung.php';     // hier nur Flanke, Warteliste und Ersatzort; SignalBot ist der Empfaenger der Meldungen
 require_once __DIR__ . '/sicherung.php';        // gemeinsames Sicherungsmodul (0.9.39), Abschrift der Stammfassung
 require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 0.9.44, Regeln/07)
@@ -1298,6 +1299,32 @@ function sg_dienst_laeuft()
     return trim(implode('', $aus)) === 'active';
 }
 
+/** Ist das eingestellte signal-cli der Dienst dieses Plugins? */
+function sg_dienst_eigen()
+{
+    return preg_match('~^http://(127\.0\.0\.1|localhost|\[::1\]):8095$~', (string) sg_config(false)['rpc_url']) === 1;
+}
+
+/** Was seit dem Hochfahren zuletzt geschah: 'halt' = mit dem Knopf angehalten, 'lief' = gelaufen oder gestartet, '' = noch nichts. */
+function sg_dienst_merker($neu = null)
+{
+    $boot = trim((string) @file_get_contents('/proc/sys/kernel/random/boot_id')) . ' ';
+    if ($neu !== null) { sg_write_atomic(sg_tmpdir() . '/dienst_merker', $boot . $neu, 0644); }
+    $t = (string) @file_get_contents(sg_paths()['tmp'] . '/dienst_merker');
+    return strpos($t, $boot) === 0 ? substr($t, strlen($boot)) : '';
+}
+
+/** Steht das eigene signal-cli mit Absicht? Ein Absturz, ein anstehender Start und ein Dienst, der seit dem Hochfahren noch nicht lief, zaehlen nicht. */
+function sg_dienst_angehalten()
+{
+    $m = sg_dienst_merker();
+    if ($m === '' || !sg_dienst_eigen() || sg_nativ_fehlt()) { return false; }
+    $aus = array();
+    @exec('systemctl show signal-cli-loxberry -p LoadState -p ActiveState -p Job 2>/dev/null', $aus);
+    return in_array('LoadState=loaded', $aus, true) && !preg_grep('/^Job=./', $aus)
+        && (in_array('ActiveState=inactive', $aus, true) || ($m === 'halt' && in_array('ActiveState=failed', $aus, true)));
+}
+
 /** Startet der Dienst beim Hochfahren mit? enabled | disabled | unbekannt */
 function sg_dienst_autostart()
 {
@@ -1326,6 +1353,7 @@ function sg_dienst($befehl)
         $aus = array();
         @exec('sudo -n /usr/bin/systemctl ' . $befehl . ' signal-cli-loxberry 2>&1', $aus, $rc);
     }
+    if ($befehl === 'start' || $befehl === 'restart') { sg_dienst_merker($rc === 0 ? 'lief' : ''); } elseif ($befehl === 'stop' && $rc === 0) { sg_dienst_merker('halt'); }
     sg_log('Dienst ' . $befehl . ' -> ' . ($rc === 0 ? 'ok' : 'Fehler: ' . implode(' ', $aus)));
     return array($rc === 0 ? 1 : 0, trim(implode(' ', $aus)));
 }
@@ -3437,6 +3465,13 @@ function sg_ansage_anlass_an($a, $cfg = null)
     return !empty(array_key_exists($a, $h) ? $h[$a] : (isset($v[$a]) ? $v[$a] : 0));
 }
 
+/** Kaeme eine Ansage dieses Anlasses jetzt irgendwo an? */
+function sg_ansage_hoerbar($a, $cfg = null)
+{
+    if ($cfg === null) { $cfg = sg_ansage_cfg(); }
+    return sg_ansage_anlass_an($a, $cfg) && ansage_hoerbar(sg_tts($cfg), sg_ansage_regeln($cfg), sg_ansage_k());
+}
+
 /** Die Eingaben nach einer Beanstandung bis zur naechsten Seite aufheben, nie ein Sprechtoken. */
 function sg_ansage_eingaben($setzen = null)
 {
@@ -3548,19 +3583,12 @@ function sg_ansage_warte($fn)
 {
     $d = sg_paths()['datadir'];
     if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $f = $d . '/ansage_warte.json';
-    $h = @fopen($f, 'c+');
-    if ($h === false) { return null; }
-    if (!flock($h, LOCK_EX)) { fclose($h); return null; }
+    $h = meld_auf($d . '/ansage_warte.json');
+    if ($h === null) { return null; }
     $alt = json_decode((string) stream_get_contents($h), true);
     list($neu, $erg) = call_user_func($fn, is_array($alt) ? $alt : array());
-    rewind($h);
-    ftruncate($h, 0);
-    fwrite($h, (string) json_encode($neu));
-    fflush($h);
-    flock($h, LOCK_UN);
+    meld_fuellen($h, $neu);
     fclose($h);
-    @chmod($f, 0600);
     return $erg;
 }
 
@@ -3656,11 +3684,11 @@ function sg_ansage_direkt($text, array $e = array(), $tts = null)
  * Der Sender: eigene Sperre, nimmt die Warteliste und spricht nach den Regeln. "aus" und "kein Ziel eingerichtet" hinterlassen keine Zeile;
  * ein gescheitertes Ziel genau eine je Aenderung (ab Werk EIN darf kein Protokoll vollaufen). Text und Token stehen nie im Protokoll.
  */
-function sg_ansage_senden($jetzt = null)
+function sg_ansage_senden($jetzt = null, $noch = 20)
 {
     $d = sg_paths()['datadir'];
     if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $fh = @fopen($d . '/ansage_senden.lock', 'c');
+    $fh = @fopen(meld_ort($d . '/ansage_senden.lock'), 'c');
     if ($fh === false || !flock($fh, LOCK_EX | LOCK_NB)) { return 'laeuft'; }
     $erg = 'nichts';
     $l = sg_ansage_warte(function ($alt) { return array(array(), $alt); });
@@ -3669,6 +3697,7 @@ function sg_ansage_senden($jetzt = null)
     foreach (is_array($l) ? $l : array() as $e) {
         if (is_array($e) && isset($e['zeit']) && $jetzt - (int) $e['zeit'] <= SG_ANSAGE_HOECHSTALTER) { $frisch[] = $e; }
     }
+    $frisch = meld_ueberholt($frisch);
     if ($frisch) {
         $conf = sg_ansage_cfg();
         sg_ansage_token_pflegen($conf);
@@ -3680,66 +3709,75 @@ function sg_ansage_senden($jetzt = null)
             $lage = $a['r']['stand'] === 1 ? 'gesprochen' : ansage_kurz($a['r']);
             if ($a['r']['stand'] === 1 || (string) @file_get_contents($merk) !== $lage) { sg_log('Ansage: ' . ansage_regel_kurz($a)); }
             @file_put_contents($merk, $lage);
-        } elseif ($a['regel'] !== 'AUS' && $a['regel'] !== 'KEIN_ZIEL') {
+        } elseif (!in_array($a['regel'], array('AUS', 'KEIN_ZIEL', 'KEIN_TEXT'), true)) {     // KEIN_TEXT: alles war nur fuer SignalBot
             sg_log('Ansage entfaellt: ' . ansage_regel_kurz($a));
         }
     }
     flock($fh, LOCK_UN);
     fclose($fh);
+    // was waehrend des Sendens dazukam, traf auf die Sperre
+    if ($noch > 0 && sg_ansage_warte(function ($alt) { return array($alt, count($alt)); })) { sg_ansage_senden($jetzt, $noch - 1); }
     return $erg;
+}
+
+/** Fiel eine Stoerung in die Sperre der Ansage und haelt sie an: 'a', wenn sie jetzt noch einmal zu legen ist (meld_nachholen()). */
+function sg_meld_nachholen($s, $stand, $jetzt)
+{
+    if (!function_exists('meld_nachholen')) { return ''; }
+    $d = sg_paths()['datadir'];
+    return meld_nachholen($s, $stand, $jetzt, $d, function () use ($d) {
+        $c = sg_ansage_cfg();
+        return array('a' => sg_ansage_regeln($c)['sperre_min'], 'ordner' => $d);
+    });
 }
 
 /**
  * Die Flanke eines Anlasses (0.9.32). Merker <Daten>/ansage_flanke.json, unter Dateisperre; er ueberlebt einen Neustart des Dienstes.
  * Der erste Lauf schweigt: Was schon gestoert war, als die Linie zum ersten Mal hinsah, sagt sie nicht an und meldet auch keine Rueckkehr.
- * Nur der Eintritt spricht, nach $frist Sekunden Dauer; die Rueckkehr nur, wenn der Eintritt gesprochen hat. Ein abgewaehlter Haken laeuft mit: Einschalten sagt nichts Altes an.
+ * Nur der Eintritt spricht, nach $frist Sekunden Dauer; die Rueckkehr nur, wenn der Eintritt gesprochen hat. Ein abgewaehlter Haken setzt still zurueck: Was beim Einschalten noch gestoert ist, kommt nach der Frist einmal.
  * $name: der Name, den der Nutzer vergeben hat, nur im Satz, nie im Protokoll; Kennungen, Adressen und Seriennummern gehoeren nicht hierher.
- * Rueckgabe: nichts, erster_lauf, aus, oder das Ergebnis von <px>_ansage_legen().
+ * $gestoert null: ausgeschaltet oder bewusst beendet - der Stand beginnt von vorn, ohne Meldung. $satz: anderer Satz fuer den Eintritt.
+ * Rueckgabe: nichts, erster_lauf oder das Ergebnis von <px>_ansage_legen().
  */
-function sg_ansage_flanke($anlass, $gestoert, $name = '', $frist = 0, $jetzt = null)
+function sg_ansage_flanke($anlass, $gestoert, $name = '', $frist = 0, $jetzt = null, $luecke = 600, $ab = 0, $satz = '')
 {
     $l = array('ausfall' => array('ausfall', 'SATZ_AUSFALL', 'SATZ_WIEDER', 0));
     if (!isset($l[$anlass])) { return 'unbekannt'; }
+    if (!function_exists('meld_flanke')) { return 'nichts'; }
     $jetzt = $jetzt === null ? time() : (int) $jetzt;
-    $name = trim((string) preg_replace('/[^\p{L}\p{N} .,:!?\-]/u', ' ', (string) $name));
-    $sch = $anlass . ($name !== '' ? '|' . substr(md5($name), 0, 8) : '');
+    $roh = trim((string) $name);     // der Merker haengt am ganzen Namen, nur der Satz am gesprochenen
+    $name = trim((string) preg_replace('/[^\p{L}\p{N} .,:!?\-]/u', ' ', $roh));
+    $sch = $anlass . ($roh !== '' ? '|' . substr(md5($roh), 0, 8) : '');
     $d = sg_paths()['datadir'];
     if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $h = @fopen($d . '/ansage_flanke.json', 'c+');
-    if ($h === false) { return 'nichts'; }
-    if (!flock($h, LOCK_EX)) { fclose($h); return 'nichts'; }
+    $da = is_file($d . '/ansage_flanke.json') || is_file(meld_merker_ersatz($d . '/ansage_flanke.json'));
+    $h = meld_auf($d . '/ansage_flanke.json');
+    if ($h === null) { return 'nichts'; }
     $m = json_decode((string) stream_get_contents($h), true);
     $m = is_array($m) ? $m : array();
     $e = (isset($m[$sch]) && is_array($m[$sch]) && isset($m[$sch]['z'], $m[$sch]['s'], $m[$sch]['g'])) ? $m[$sch] : null;
-    $neu = $gestoert ? 1 : 0;
-    $tat = 'nichts';
-    if ($e === null) {
-        $e = array('z' => $neu, 's' => $jetzt, 'g' => $neu ? 2 : 0);
-        $tat = 'erster_lauf';
-    } elseif ($neu === 1) {
-        if ((int) $e['z'] === 0) { $e = array('z' => 1, 's' => $jetzt, 'g' => 0); }
-        if ((int) $e['g'] === 0 && $jetzt - (int) $e['s'] >= (int) $frist) {
-            if (sg_ansage_anlass_an($l[$anlass][0])) { $e['g'] = 1; $tat = 'stoerung'; } else { $e['g'] = 2; $tat = 'aus'; }
-        }
-    } elseif ((int) $e['z'] === 1) {
-        if ((int) $e['g'] === 1) { $tat = $l[$anlass][2] !== '' ? 'wieder' : 'nichts'; }
-        $e = array('z' => 0, 's' => $jetzt, 'g' => 0);
-    }
+    if ($e === null && $da) { $e = array('z' => 0, 's' => $jetzt, 'g' => 0); }     // nur der allererste Lauf der Linie schweigt
+    $a = $l[$anlass][0];
+    $seit = !$gestoert ? 0 : (!empty($m[$sch]['b']) ? min($jetzt, (int) $m[$sch]['b']) : ($e !== null && (int) $e['z'] === 1 ? (int) $e['s'] : $jetzt));
+    if ($gestoert && !sg_ansage_hoerbar($a) && !($e !== null && (int) $e['g'] === 1 && sg_ansage_anlass_an($a)
+            && ansage_gesprochen($sch, $e['s'], sg_tts(sg_ansage_cfg()), sg_ansage_k()))) { $gestoert = null; }     // ohne Weg still zurueck, ausser sie ist schon angesagt
+    list($e, $tat) = meld_flanke($e, $gestoert, $frist, $jetzt, $luecke, $ab);
+    unset($e['b']);
+    if ($seit > 0) { $e['b'] = $seit; }     // gestoert seit, auch wenn es niemand hoert: fuer den Healthcheck
+    if ($tat === 'wieder' && $l[$anlass][2] === '') { $tat = 'nichts'; }
     if (!isset($m[$sch]) || $m[$sch] !== $e) {     // nur bei einer Aenderung schreiben: Dienste rufen das im Takt
         $m[$sch] = $e;
-        rewind($h);
-        ftruncate($h, 0);
-        fwrite($h, (string) json_encode($m));
-        fflush($h);
+        meld_fuellen($h, $m);
     }
-    flock($h, LOCK_UN);
     fclose($h);
-    @chmod($d . '/ansage_flanke.json', 0600);
+    $weg = sg_meld_nachholen($sch, $tat === 'stoerung' ? 2 : ((int) $e['z'] === 1 && (int) $e['g'] === 1 ? 1 : 0), $jetzt);
+    if ($weg !== '') { $tat = 'stoerung'; }
     if ($tat !== 'stoerung' && $tat !== 'wieder') { return $tat; }
-    $satz = sg_t('ANSAGEPLUGIN.' . ($tat === 'stoerung' ? $l[$anlass][1] : $l[$anlass][2]));
+    $satz = sg_t('ANSAGEPLUGIN.' . ($tat !== 'stoerung' ? $l[$anlass][2] : ($satz !== '' ? $satz : $l[$anlass][1])));
     if (strpos($satz, '%s') !== false) { $satz = sprintf($satz, $name); }
     $ein = array('schluessel' => $tat === 'stoerung' ? $sch : 'wieder|' . $sch, 'text' => $satz);
     if ($tat === 'wieder') { $ein['nur_nach'] = $sch; }
+    if ($weg !== '') { $ein['weg'] = $weg; }
     if ($tat === 'stoerung' && $l[$anlass][3]) { $ein['dringend'] = true; }
     sg_ansage_token_pflegen();
     return sg_ansage_legen(array($ein));
@@ -4885,7 +4923,7 @@ function sg_plugins_installiert()
     $aus = array();
     foreach ($liste as $e) {
         if (!is_array($e) || !isset($e['folder']) || !is_string($e['folder'])) { continue; }
-        $f = $e['folder'];
+        $f = strtolower($e['folder']);     // so steht er im Thema (Midea2Lox)
         if ($f !== $p['plugin'] && sg_absender_ok($f)) { $aus[] = $f; }
     }
     $aus = array_values(array_unique($aus));
@@ -5483,7 +5521,7 @@ function sg_haus_lauf($ende = 0)
     }
 }
 
-/** Die Fakten fuer den Healthcheck (gesund.php), nur aus Dateien und Sperren; legt nichts an. */
+/** Die Fakten fuer den Healthcheck (gesund.php); liest nur und legt nichts an. */
 function sg_gesund_lage()
 {
     $p = sg_paths();
@@ -5497,6 +5535,7 @@ function sg_gesund_lage()
     } else {
         /* Ein frisches Lebenszeichen ohne laufenden Bot heisst: er startet gerade neu. */
         $steht = $alter > SG_HERZ_GRENZE || $alter < 0 ? gesund_b_dienst(true, sg_bot_laeuft()) : null;
+        if ($steht === null && ($alter > SG_HERZ_GRENZE || $alter < 0) && sg_dienst_angehalten()) { $steht = array(6, gesund_t('DIENST_AUS')); }
         $b[] = $steht !== null ? $steht
             : gesund_b_alter('LEBEN', $alter, 900, SG_HERZ_GRENZE, gesund_dateialter($p['tmp'] . '/bot.lock'));
         $start = gesund_laufzeit();

@@ -8,6 +8,17 @@ Alles laeuft auf dem eigenen Geraet: signal-cli haengt sich als Zweitgeraet an
 ein bestehendes Signal-Konto, die Nachrichten sind Ende-zu-Ende verschluesselt,
 ein Cloud-Dienst ist nicht beteiligt.
 
+## Neu in 0.9.50
+
+- **Ansage „Ausfall“ berichtigt:** Die halbe Stunde bis zur Ansage zählt nur noch Zeit, in der der Bot es wirklich versucht hat. Bisher zählte eine Pause des LoxBerry oder eine Aktualisierung mit; danach genügte ein einziger Fehlversuch. Ohne eingerichtetes Konto kommt keine Ansage mehr.
+- Kommt eine Ansage hinzu, während eine andere läuft, wird sie gleich danach gesprochen. Bisher blieb sie bis zum nächsten Anlass liegen. Hat sich die Störung bis dahin erledigt, entfällt sie. Tritt dieselbe Störung bald nach der Entwarnung wieder ein und hält an, kommt die zweite Ansage, sobald die eingestellte Sperre („Dieselbe Ansage höchstens einmal in“) vorbei ist; bisher blieb sie aus. Wird die Ansage eingeschaltet, während die Störung schon besteht, kommt sie nach der üblichen Wartezeit einmal; bisher blieb sie aus.
+- **Volle oder gesperrte Speicherkarte:** Auch wenn sich der Datenordner nicht beschreiben lässt, wird ein Ausfall jetzt einmal angesagt. Bisher blieb die Ansage dann aus.
+- **Dienst bewusst angehalten:** Solange signal-cli über „Dienst anhalten“ steht, sagt das Plugin keinen Ausfall mehr an, und der Healthcheck gibt dazu nur einen Hinweis statt eines Fehlers. Ein vorher angesagter Ausfall ist mit dem Anhalten erledigt: Hält die Störung nach dem nächsten Start an, wird sie neu angesagt; läuft der Dienst wieder, kommt keine verspätete Entwarnung. Ein Neustart und eine Aktualisierung ändern daran nichts.
+- **„Dienst anhalten“ hält jetzt:** Bisher startete die Selbstheilung einen angehaltenen signal-cli-Dienst nach rund einer Minute wieder. Jetzt bleibt er stehen, bis Sie ihn starten oder der LoxBerry neu startet; bis dahin wird nichts gesendet und nichts empfangen. Das steht auch am Knopf im Reiter *Test*. Nach einem Absturz startet die Selbstheilung den Dienst weiterhin.
+- Ist unter *Einstellungen* ein signal-cli auf einem anderen Gerät oder in einem Container eingetragen, startet die Selbstheilung bei dessen Ausfall den eigenen Dienst des Plugins nicht mehr. Die Ansage „Ausfall“ kommt wie bisher.
+- **Healthcheck bei voller oder gesperrter Speicherkarte:** Lassen sich Daten- oder Konfigurationsordner des Plugins nicht beschreiben, nennt der Healthcheck das jetzt als Warnung.
+- **Meldungen von Midea2Lox:** SignalBot nimmt jetzt auch Meldungen eines Plugins an, dessen Ordnername Großbuchstaben enthält. Bisher wies es sie ab; betroffen war Midea2Lox.
+
 ## Neu in 0.9.49
 
 - **Healthcheck in allen Plugins gleich:** Der Healthcheck läuft jetzt über ein gemeinsames Modul. Die Meldungen gibt es in Deutsch und Englisch, ein Fehler nennt den Namen des Plugins, und bricht die Selbstprüfung ab, steht das da statt eines Fragezeichens. Neu geprüft werden das MQTT-Gateway und der Meldungs-Leser. Kommen seit mehr als 15 Minuten keine Nachrichten an, ist das ein Fehler, vorher eine Warnung. Ohne verknüpftes Konto steht dort „Noch nicht eingerichtet“.
